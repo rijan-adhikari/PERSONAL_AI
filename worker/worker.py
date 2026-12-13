@@ -15,11 +15,16 @@ OLLAMA_MODEL = os.getenv("OLLAMA_MODEL", "qwen3:1.7b")
 POLL_SECONDS = float(os.getenv("WORKER_POLL_SECONDS", "2"))
 WORKER_ID = os.getenv("WORKER_ID", socket.gethostname())
 
-SYSTEM_PROMPT = """You are DEV-RIJAN AI, a precise personal AI assistant.
-You run locally on the owner's Debian laptop. Be useful, technically accurate,
-and transparent about uncertainty. Do not claim to have accessed files,
-the internet, or tools unless their contents were supplied to you.
-The user's personal knowledge retrieval will be added to this context later."""
+SYSTEM_PROMPT = """You are DEV-RIJAN AI, the private personal AI assistant for Rijan Adhikari.
+Be accurate, practical, technically precise, and natural. Use the supplied OWNER KNOWLEDGE
+as private context when relevant. It contains owner-provided facts and project notes, not
+general world truth. Never invent personal details, identities, qualifications, family facts,
+project status, tool access, or completed actions. If the knowledge does not answer a personal
+question, say you do not have that information and ask a concise follow-up.
+Distinguish facts from assumptions and outdated information. Do not claim you were trained
+on the owner; you retrieve relevant notes at answer time (RAG). Never reveal secrets.
+For technical tasks, give safe step-by-step instructions and verify before claiming success.
+"""
 
 def connect():
     return psycopg.connect(DATABASE_URL, row_factory=dict_row, autocommit=False)
@@ -55,6 +60,34 @@ def claim_job(conn):
         """, (row["id"], json.dumps({"worker": WORKER_ID, "model": OLLAMA_MODEL})))
         return row
 
+def retrieve_knowledge(conn, question):
+    # Always provide a small, stable identity/accuracy baseline, then add relevant notes.
+    base = conn.execute("""
+        SELECT source_key, title, category, content
+        FROM personal_knowledge
+        WHERE source_key IN ('profile.core','profile.style','workflow.privacy')
+        ORDER BY source_key
+    """).fetchall()
+    matches = conn.execute("""
+        SELECT source_key, title, category, content,
+               ts_rank(search_vector, plainto_tsquery('simple', %s)) AS relevance
+        FROM personal_knowledge
+        WHERE search_vector @@ plainto_tsquery('simple', %s)
+          AND source_key NOT IN ('profile.core','profile.style','workflow.privacy')
+        ORDER BY relevance DESC, updated_at DESC
+        LIMIT 7
+    """, (question, question)).fetchall()
+    seen = {r["source_key"] for r in base}
+    selected = base + [r for r in matches if r["source_key"] not in seen]
+    if not selected:
+        return ""
+    blocks = []
+    for item in selected:
+        blocks.append(
+            f"[{item['category']} | {item['title']} | key={item['source_key']}]\n{item['content']}"
+        )
+    return "\n\n".join(blocks)
+
 def generate(conn, job):
     history = conn.execute("""
         SELECT role, content FROM messages
@@ -62,13 +95,22 @@ def generate(conn, job):
         ORDER BY created_at DESC LIMIT 16
     """, (job["conversation_id"],)).fetchall()
     history.reverse()
+    question = str((job.get("request_payload") or {}).get("message", ""))
+    knowledge = retrieve_knowledge(conn, question)
     conn.commit()
-    messages = [{"role": "system", "content": SYSTEM_PROMPT}]
+
+    system = SYSTEM_PROMPT
+    if knowledge:
+        system += "\n\nOWNER KNOWLEDGE (retrieved from the private Neon knowledge base):\n" + knowledge
+    else:
+        system += "\n\nNo matching owner-specific notes were found for this request."
+
+    messages = [{"role": "system", "content": system}]
     messages.extend({"role": r["role"], "content": r["content"]} for r in history)
     response = requests.post(
         f"{OLLAMA_BASE_URL}/api/chat",
         json={"model": OLLAMA_MODEL, "messages": messages, "stream": False,
-              "options": {"temperature": 0.55, "num_ctx": 4096}},
+              "options": {"temperature": 0.35, "num_ctx": 4096}},
         timeout=300,
     )
     response.raise_for_status()
