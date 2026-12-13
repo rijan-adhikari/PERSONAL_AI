@@ -11,11 +11,20 @@ export async function POST(req: Request) {
   try {
     await client.query("BEGIN");
     await client.query("INSERT INTO app_users (id, auth_provider, display_name) VALUES ($1, 'local-password', 'Owner') ON CONFLICT (id) DO NOTHING", [ownerId]);
-    const conversation = await client.query(
-      "INSERT INTO conversations (user_id, title) VALUES ($1, $2) RETURNING id",
-      [ownerId, message.slice(0, 70)]
-    );
-    const conversationId = conversation.rows[0].id;
+    let conversationId = body.conversationId as string | undefined;
+    if (conversationId) {
+      const existing = await client.query(
+        "SELECT id FROM conversations WHERE id=$1 AND user_id=$2 AND archived_at IS NULL",
+        [conversationId, ownerId]
+      );
+      if (!existing.rowCount) throw new Error("Conversation not found");
+    } else {
+      const conversation = await client.query(
+        "INSERT INTO conversations (user_id, title) VALUES ($1, $2) RETURNING id",
+        [ownerId, message.slice(0, 70)]
+      );
+      conversationId = conversation.rows[0].id;
+    }
     await client.query("INSERT INTO messages (conversation_id, role, content) VALUES ($1, 'user', $2)", [conversationId, message]);
     const job = await client.query(
       "INSERT INTO ai_jobs (user_id, conversation_id, job_type, request_payload) VALUES ($1, $2, 'chat', $3::jsonb) RETURNING id",
