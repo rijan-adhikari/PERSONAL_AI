@@ -7,6 +7,7 @@ export default function Home() {
   const [authed, setAuthed] = useState<boolean | null>(null);
   const [password, setPassword] = useState("");
   const [messages, setMessages] = useState<Message[]>([]);
+  const [conversationId, setConversationId] = useState<string | null>(null);
   const [input, setInput] = useState("");
   const [busy, setBusy] = useState(false);
   const [status, setStatus] = useState("Checking system");
@@ -36,9 +37,10 @@ export default function Home() {
     setMessages(m => [...m, { role: "user", content: prompt }]);
     setBusy(true); setStatus("Queueing request");
     try {
-      const r = await fetch("/api/chat", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ message: prompt }) });
+      const r = await fetch("/api/chat", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ message: prompt, conversationId }) });
       const j = await r.json();
       if (!r.ok) throw new Error(j.error || "Could not queue request");
+      setConversationId(j.conversationId);
       setStatus("Waiting for your Debian AI worker");
       let done = false;
       for (let i = 0; i < 180 && !done; i++) {
