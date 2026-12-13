@@ -24,6 +24,14 @@ The user's personal knowledge retrieval will be added to this context later."""
 def connect():
     return psycopg.connect(DATABASE_URL, row_factory=dict_row, autocommit=False)
 
+def heartbeat(conn):
+    conn.execute("""
+        INSERT INTO worker_instances (worker_id, model_id, status, last_seen)
+        VALUES (%s, %s, 'online', now())
+        ON CONFLICT (worker_id) DO UPDATE
+        SET model_id=EXCLUDED.model_id, status='online', last_seen=now()
+    """, (WORKER_ID, OLLAMA_MODEL))
+
 def claim_job(conn):
     with conn.transaction():
         row = conn.execute("""
@@ -104,6 +112,7 @@ def main():
     while True:
         try:
             with connect() as conn:
+                heartbeat(conn)
                 job = claim_job(conn)
                 if job:
                     process(conn, job)
