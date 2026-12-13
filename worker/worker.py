@@ -62,6 +62,7 @@ def generate(conn, job):
         ORDER BY created_at DESC LIMIT 16
     """, (job["conversation_id"],)).fetchall()
     history.reverse()
+    conn.commit()
     messages = [{"role": "system", "content": SYSTEM_PROMPT}]
     messages.extend({"role": r["role"], "content": r["content"]} for r in history)
     response = requests.post(
@@ -113,7 +114,9 @@ def main():
         try:
             with connect() as conn:
                 heartbeat(conn)
+                conn.commit()
                 job = claim_job(conn)
+                conn.commit()
                 if job:
                     process(conn, job)
                 else:
